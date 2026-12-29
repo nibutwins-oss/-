@@ -58,8 +58,8 @@ footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 <script src="https://unpkg.com/@supabase/supabase-js@2"></script><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 /* SupabaseのURLとanon keyを入力してね。anon keyは公開用キー。service_role keyは絶対に入れないこと。 */
-const SUPABASE_URL="YOUR_SUPABASE_PROJECT_URL";
-const SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_KEY";
+const SUPABASE_URL="https://kcbddxxzaajpwrltnbyc.supabase.co";
+const SUPABASE_ANON_KEY="sb_publishable_oj_7Uta-QE6_b3F5E2faRg_aQPSVUcq";
 const $=id=>document.getElementById(id);
 let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,shareTimer=null,gameTimer=null,roomData=null,players=[];
 const configured=!SUPABASE_URL.startsWith("YOUR_")&&!SUPABASE_ANON_KEY.startsWith("YOUR_");
