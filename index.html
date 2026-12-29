@@ -23,6 +23,7 @@ button{background:#23649a;border:0;font-weight:700;cursor:pointer}button.seconda
 .hidden{display:none!important}.tag{display:inline-block;padding:4px 8px;border-radius:99px;background:#263b55;font-size:11px}
 footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 .leaflet-container{background:#26364a}
+.map-actions{display:flex;gap:8px;margin-top:8px}.map-actions button{flex:1}
 @media(min-width:700px){main{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
 </style>
 </head>
@@ -47,11 +48,12 @@ footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 <h2>③ GPSマップ・状況 <span id="phase" class="tag">待機中</span></h2>
 <div class="stats"><div class="stat"><b id="clock">--:--</b><span>残り時間</span></div><div class="stat"><b id="zone">—</b><span>エリア半径</span></div><div class="stat"><b id="count">0</b><span>参加人数</span></div></div>
 <div id="map" style="margin-top:10px"></div>
+<div class="map-actions"><button id="recenter" class="secondary" type="button">◎ 自分の位置に戻る</button><button id="followToggle" class="secondary" type="button">追従：OFF</button></div>
 <div class="row" style="margin-top:8px;gap:12px;font-size:12px"><span>🟢 自分</span><span>🔴 鬼</span><span>🔵 逃げる側</span><span>🟠 GPS精度の目安</span></div>
-<p class="muted">位置共有を開始すると自分を中心に大きく表示するよ。地図は指で動かしたり、＋／−で拡大・縮小できるよ。</p>
+<p class="muted">地図は勝手にズームしないよ。指で動かしても位置更新で画面が飛ばないよ。「自分の位置に戻る」で現在地へ移動できるよ。追従をONにすると自分の位置をゆっくり追いかけるよ。</p>
 <div class="row" style="margin-top:10px"><button id="share" class="secondary">位置共有を開始</button><button id="stopShare" class="secondary">位置共有を停止</button><button id="caught" class="danger">捕まった！鬼になる</button><button id="leave" class="secondary">部屋を抜ける</button></div>
 <div id="gameStatus" class="status">ゲーム開始前だよ。</div>
-<p class="muted">自分のマーカーはGPSに合わせて動くよ。サーバーへの位置送信は約3秒ごと。鬼が逃げる側の位置を見られるのは5分ごとの最初の10秒だけ。ブラウザの位置情報許可とHTTPSが必要。</p>
+<p class="muted">自分の位置は端末上で更新し、サーバーへの位置送信は約3秒ごと。鬼が逃げる側の位置を見られるのは5分ごとの最初の10秒だけ。ブラウザの位置情報許可とHTTPSが必要。</p>
 </section>
 <section class="card"><h2>④ 参加者</h2><div id="roster" class="muted">まだ参加者はいないよ。</div></section>
 <section class="card">
@@ -72,6 +74,7 @@ const SUPABASE_ANON_KEY="sb_publishable_oj_7Uta-QE6_b3F5E2faRg_aQPSVUcq";
 const $=id=>document.getElementById(id);
 let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,accuracyCircle=null,shareTimer=null,gameTimer=null,roomPollTimer=null,roomData=null,players=[];
 let currentTeam=null,watchId=null,localMarker=null,localPosition=null,lastServerPush=0,spectatorBusy=false;
+let followSelf=false,hasCenteredOnSelf=false,lastStablePosition=null;
 const configured=!SUPABASE_URL.startsWith("YOUR_")&&!SUPABASE_ANON_KEY.startsWith("YOUR_");
 const SESSION_KEY="gps_onigokko_session_v2";
 function status(s){$("roomStatus").textContent=s}
@@ -168,7 +171,6 @@ async function refreshPlayers(){
  $("count").textContent=players.length;
  $("roster").innerHTML=players.map(p=>`<div style="padding:5px 0;border-bottom:1px solid #30415a">${esc(p.nickname)} — ${p.spectating?"観戦中":p.caught?"捕獲済み":p.role==="oni"?"鬼":"逃げる側"}${p.share_enabled&&!p.spectating?" · 位置共有中":" · 位置非公開"}</div>`).join("")||"まだ参加者はいないよ。";
  const canReveal=revealOpen(),viewer=myPlayer();
- const visible=[];
  for(const p of players){
   let allowed=false;
   if(!p.spectating&&p.share_enabled&&p.lat!=null&&p.lng!=null){
@@ -177,20 +179,17 @@ async function refreshPlayers(){
    else if(viewer?.role==="oni"&&p.role==="runner"&&canReveal)allowed=true;
   }
   if(allowed){
-   const pos=[Number(p.lat),Number(p.lng)];visible.push(pos);
-   const color=p.role==="oni"?"#ff6b78":"#5bb8ff";
+   const pos=[Number(p.lat),Number(p.lng)];
+   const color=p.id===me?"#35d0a0":p.role==="oni"?"#ff6b78":"#5bb8ff";
    if(markers[p.id])markers[p.id].setLatLng(pos).setStyle({color,fillColor:color});
-   else markers[p.id]=L.circleMarker(pos,{radius:p.id===me?10:8,color,fillColor:color,weight:3,fillOpacity:.95}).addTo(map);
+   else markers[p.id]=L.circleMarker(pos,{radius:p.id===me?5:8,color:p.id===me?"#ffffff":color,fillColor:color,weight:p.id===me?2:3,fillOpacity:.95}).addTo(map);
    markers[p.id].bindPopup((p.id===me?"自分：":"")+esc(p.nickname)+"："+(p.role==="oni"?"鬼":"逃げる側"));
   }else if(markers[p.id]){map.removeLayer(markers[p.id]);delete markers[p.id]}
  }
  for(const id of Object.keys(markers)){
   if(!players.some(p=>p.id===id)){map.removeLayer(markers[id]);delete markers[id]}
  }
- if(localPosition&&localMarker)localMarker.setLatLng(localPosition);
- if(visible.length===1)map.setView(visible[0],15);
- else if(visible.length>1)map.fitBounds(L.latLngBounds(visible).pad(0.2),{maxZoom:15});
- setTimeout(()=>map.invalidateSize(),100);
+ // 重要：参加者の位置に合わせたfitBounds/setViewはしない。縮尺と中心の勝手な変化を防ぐ。
  const newTeam=myTeam();
  $("chatTeam").textContent=myPlayer()?.spectating?"観戦中":newTeam==="oni"?"鬼チーム":"逃げる側チーム";
  if(oldTeam!==null&&oldTeam!==newTeam)await loadMessages();
@@ -279,6 +278,10 @@ async function pushLocation(pos){
  if(error)gameStatus("位置の送信に失敗："+error.message);
  await refreshPlayers();
 }
+function centerOnSelf(zoom=18){
+ if(!localPosition||!map){gameStatus("まだ自分のGPS位置を取得できていないよ。");return}
+ map.setView(localPosition,zoom,{animate:true,duration:.35});
+}
 async function shareLocation(){
  if(!room||!me){gameStatus("先に部屋に参加してね。");return}
  if(myPlayer()?.spectating){gameStatus("観戦中は位置共有できないよ。");return}
@@ -286,21 +289,25 @@ async function shareLocation(){
  const {error}=await sb.from("game_players").update({share_enabled:true}).eq("id",me);
  if(error){gameStatus("位置共有を開始できないよ："+error.message);return}
  if(watchId!==null)navigator.geolocation.clearWatch(watchId);
- lastServerPush=0;
+ lastServerPush=0;hasCenteredOnSelf=false;
  watchId=navigator.geolocation.watchPosition(async pos=>{
-  localPosition=[pos.coords.latitude,pos.coords.longitude];
-  if(!localMarker)localMarker=L.circleMarker(localPosition,{radius:11,color:"#ffffff",fillColor:"#35d0a0",weight:3,fillOpacity:1}).addTo(map).bindPopup("自分の現在地");
+  const next=[pos.coords.latitude,pos.coords.longitude];
+  localPosition=next;
+  if(!localMarker)localMarker=L.circleMarker(localPosition,{radius:5,color:"#ffffff",fillColor:"#35d0a0",weight:2,fillOpacity:1}).addTo(map).bindPopup("自分の現在地");
   else localMarker.setLatLng(localPosition);
-  map.setView(localPosition,18,{animate:false});
+  // 最初のGPS取得時だけ中央へ移動。以後は追従ONのときだけゆっくり追う。
+  if(!hasCenteredOnSelf){map.setView(localPosition,17,{animate:false});hasCenteredOnSelf=true;lastStablePosition=next}
+  else if(followSelf&&lastStablePosition&&distanceMeters(lastStablePosition,next)>=8){
+   map.panTo(localPosition,{animate:true,duration:.5});lastStablePosition=next;
+  }
   if(accuracyCircle)accuracyCircle.setLatLng(localPosition).setRadius(Math.max(5,pos.coords.accuracy||10));
   else accuracyCircle=L.circle(localPosition,{radius:Math.max(5,pos.coords.accuracy||10),color:"#35d0a0",fillColor:"#35d0a0",fillOpacity:.08,weight:1,dashArray:"4 6"}).addTo(map);
   await checkOutside(localPosition);
   await pushLocation(pos);
-  if(!myPlayer()?.spectating)gameStatus("自分の位置をGPSに合わせて更新中。サーバー送信は約3秒ごとだよ。");
+  if(!myPlayer()?.spectating)gameStatus("GPS位置を更新中。地図の縮尺は固定されているよ。");
  },err=>gameStatus("GPSを取得できないよ。HTTPSと位置情報許可を確認してね。"),{enableHighAccuracy:true,timeout:15000,maximumAge:3000});
 }
 async function stopShare(){
- clearInterval(shareTimer);shareTimer=null;
  if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null}
  if(room&&me){await sb.from("game_players").update({share_enabled:false,lat:null,lng:null,location_updated_at:null}).eq("id",me);await refreshPlayers()}
  gameStatus("位置共有を停止したよ。");
@@ -335,14 +342,15 @@ function appendMessage(m){
 async function leaveRoom(){
  if(!room||!me)return;
  if(!confirm("この部屋から抜ける？"))return;
- clearInterval(gameTimer);clearInterval(roomPollTimer);clearInterval(shareTimer);
+ clearInterval(gameTimer);clearInterval(roomPollTimer);
  if(watchId!==null)navigator.geolocation.clearWatch(watchId);
  if(channel)await sb.removeChannel(channel);
  const {error}=await sb.from("game_players").delete().eq("id",me).eq("room_id",room);
  if(error){gameStatus("退出できなかったよ："+error.message+"（SQL設定を確認してね）");return}
  Object.values(markers).forEach(m=>map.removeLayer(m));markers={};
  if(localMarker){map.removeLayer(localMarker);localMarker=null}
- room=null;me=null;players=[];roomData=null;currentTeam=null;localPosition=null;lastServerPush=0;
+ if(accuracyCircle){map.removeLayer(accuracyCircle);accuracyCircle=null}
+ room=null;me=null;players=[];roomData=null;currentTeam=null;localPosition=null;lastServerPush=0;hasCenteredOnSelf=false;
  clearSession();$("roster").textContent="まだ参加者はいないよ。";$("chatlog").textContent="";
  $("count").textContent="0";$("chatTeam").textContent="未参加";$("phase").textContent="待機中";
  gameStatus("部屋を抜けたよ。");status("部屋に参加していないよ。");
@@ -363,6 +371,12 @@ $("share").onclick=shareLocation;
 $("stopShare").onclick=stopShare;
 $("send").onclick=sendMessage;
 $("leave").onclick=leaveRoom;
+$("recenter").onclick=()=>centerOnSelf(17);
+$("followToggle").onclick=()=>{
+ followSelf=!followSelf;
+ $("followToggle").textContent="追従："+(followSelf?"ON":"OFF");
+ if(followSelf)centerOnSelf(17);
+};
 $("message").addEventListener("keydown",e=>{if(e.key==="Enter")sendMessage()});
 initMap();
 if(!configured)status("SupabaseのURLとPublishable keyを設定するとオンライン機能が使えるよ。");
