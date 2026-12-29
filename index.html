@@ -39,17 +39,17 @@ footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 </section>
 <section class="card">
 <h2>② ゲーム設定（部屋の作成者）</h2>
-<div class="row"><div><label class="muted">制限時間（分）</label><input id="duration" type="number" min="5" max="180" value="30"></div><div><label class="muted">縮小間隔（分）</label><input id="shrinkEvery" type="number" min="5" max="30" value="5"></div></div>
-<div class="row" style="margin-top:8px"><div><label class="muted">初期半径（m）</label><input id="radius" type="number" min="200" max="3000" step="100" value="1000"></div><div><label class="muted">最小半径（m）</label><input id="minRadius" type="number" min="100" max="1500" step="100" value="300"></div></div>
+<div class="row"><div><label class="muted">制限時間（分）</label><input id="duration" type="number" min="5" max="180" value="30"></div><div><label class="muted">エリア縮小</label><input id="shrinkEvery" type="number" value="10" disabled><span class="muted">10分ごとに初期半径の10%縮小</span></div></div>
+<div class="row" style="margin-top:8px"><div><label class="muted">初期半径（m）</label><input id="radius" type="number" min="100" max="3000" step="50" value="1000"></div><div><label class="muted">最小半径（m）</label><input id="minRadius" type="number" min="10" max="1500" step="10" value="100"></div></div>
 <button id="start" style="margin-top:10px">ゲーム開始</button>
 </section>
 <section class="card wide">
 <h2>③ GPSマップ・状況 <span id="phase" class="tag">待機中</span></h2>
 <div class="stats"><div class="stat"><b id="clock">--:--</b><span>残り時間</span></div><div class="stat"><b id="zone">—</b><span>エリア半径</span></div><div class="stat"><b id="count">0</b><span>参加人数</span></div></div>
 <div id="map" style="margin-top:10px"></div>
-<div class="row" style="margin-top:10px"><button id="share" class="secondary">位置共有を開始</button><button id="stopShare" class="secondary">位置共有を停止</button><button id="caught" class="danger">捕まった！鬼になる</button></div>
+<div class="row" style="margin-top:10px"><button id="share" class="secondary">位置共有を開始</button><button id="stopShare" class="secondary">位置共有を停止</button><button id="caught" class="danger">捕まった！鬼になる</button><button id="leave" class="secondary">部屋を抜ける</button></div>
 <div id="gameStatus" class="status">ゲーム開始前だよ。</div>
-<p class="muted">位置は参加者の同意後、ゲーム中に5分ごとに共有。地図上の位置は参加メンバーだけに表示されるよ。ブラウザの位置情報許可とHTTPSが必要。</p>
+<p class="muted">自分のマーカーはGPSに合わせて動くよ。サーバーへの位置送信は5分ごと。鬼が逃げる側の位置を見られるのは5分ごとの最初の10秒だけ。ブラウザの位置情報許可とHTTPSが必要。</p>
 </section>
 <section class="card"><h2>④ 参加者</h2><div id="roster" class="muted">まだ参加者はいないよ。</div></section>
 <section class="card">
@@ -68,9 +68,10 @@ footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 const SUPABASE_URL="https://kcbddxxzaajpwrltnbyc.supabase.co";
 const SUPABASE_ANON_KEY="sb_publishable_oj_7Uta-QE6_b3F5E2faRg_aQPSVUcq";
 const $=id=>document.getElementById(id);
-let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,shareTimer=null,gameTimer=null,roomData=null,players=[];
-let currentTeam=null;
+let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,shareTimer=null,gameTimer=null,roomPollTimer=null,roomData=null,players=[];
+let currentTeam=null,watchId=null,localMarker=null,localPosition=null,lastServerPush=0,spectatorBusy=false;
 const configured=!SUPABASE_URL.startsWith("YOUR_")&&!SUPABASE_ANON_KEY.startsWith("YOUR_");
+const SESSION_KEY="gps_onigokko_session_v2";
 function status(s){$("roomStatus").textContent=s}
 function gameStatus(s){$("gameStatus").textContent=s}
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
@@ -81,17 +82,34 @@ function initMap(){
 function fmt(sec){sec=Math.max(0,sec|0);return String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")}
 function myPlayer(){return players.find(p=>p.id===me)}
 function myTeam(){return myPlayer()?.role==="oni"?"oni":"runner"}
+function saveSession(){
+ if(room&&me)localStorage.setItem(SESSION_KEY,JSON.stringify({room,me,name:$("name").value.trim(),code:$("code").value.trim()}));
+}
+function clearSession(){localStorage.removeItem(SESSION_KEY)}
+function distanceMeters(a,b){
+ const R=6371000,rad=x=>x*Math.PI/180;
+ const dLat=rad(b[0]-a[0]),dLon=rad(b[1]-a[1]);
+ const q=Math.sin(dLat/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(dLon/2)**2;
+ return 2*R*Math.asin(Math.sqrt(q));
+}
+function revealOpen(){
+ if(!roomData?.started_at)return false;
+ const elapsed=Date.now()-new Date(roomData.started_at).getTime();
+ return elapsed>=0 && (elapsed%300000)<10000;
+}
 function calcRadius(){
- if(!roomData||roomData.status!=="playing")return roomData?.initial_radius||1000;
- const elapsed=Math.max(0,(Date.now()-new Date(roomData.started_at).getTime())/1000);
- const steps=Math.floor(elapsed/(roomData.shrink_every*60));
- const total=Math.max(1,Math.ceil(roomData.duration_minutes/roomData.shrink_every));
- return Math.max(roomData.min_radius,roomData.initial_radius-(roomData.initial_radius-roomData.min_radius)*Math.min(steps,total)/total);
+ if(!roomData)return Number($("radius").value)||1000;
+ if(roomData.status!=="playing")return Number(roomData.initial_radius)||1000;
+ const elapsed=Math.max(0,Date.now()-new Date(roomData.started_at).getTime());
+ const steps=Math.floor(elapsed/600000);
+ return Math.max(Number(roomData.min_radius)||10,(Number(roomData.initial_radius)||1000)*(1-0.1*steps));
 }
 async function setup(){
  if(!configured){status("SupabaseのURLとPublishable keyを設定してね。");return false}
  if(sb&&user)return true;
  sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+ const {data:sessionData}=await sb.auth.getSession();
+ if(sessionData?.session?.user){user=sessionData.session.user;return true}
  const {data,error}=await sb.auth.signInAnonymously();
  if(error){status("ログインエラー："+error.message);return false}
  user=data.user;return true;
@@ -112,10 +130,25 @@ async function joinRoom(){
  if(error){status("参加できなかったよ："+error.message);return}
  room=data.room_id;me=data.player_id;await enterRoom(name);
 }
+async function resumeRoom(){
+ let saved;
+ try{saved=JSON.parse(localStorage.getItem(SESSION_KEY)||"null")}catch{}
+ if(!saved?.room||!saved?.me)return;
+ if(!await setup())return;
+ const {data,error}=await sb.from("game_players").select("id").eq("id",saved.me).eq("room_id",saved.room).maybeSingle();
+ if(error||!data){clearSession();return}
+ room=saved.room;me=saved.me;
+ $("name").value=saved.name||"";$("code").value=saved.code||"";
+ await enterRoom(saved.name||"プレイヤー");
+ status("前回の部屋に再接続したよ。");
+}
 async function enterRoom(name){
+ saveSession();
  status("参加中："+name+" / 部屋 "+$("code").value.toUpperCase());
  gameStatus("オンライン接続中。位置共有はまだ停止中だよ。");
  await loadRoom();await refreshPlayers();await loadMessages();subscribe();
+ clearInterval(roomPollTimer);
+ roomPollTimer=setInterval(async()=>{if(room){await loadRoom();await refreshPlayers();}},5000);
  setTimeout(()=>map.invalidateSize(),150);
  if(roomData?.status==="playing")runGameClock();
 }
@@ -124,35 +157,49 @@ async function loadRoom(){
  if(!error){roomData=data;renderGame()}
 }
 async function refreshPlayers(){
+ if(!room)return;
  const oldTeam=currentTeam;
- const {data,error}=await sb.from("game_players").select("id,user_id,nickname,role,caught,lat,lng,location_updated_at,share_enabled").eq("room_id",room);
+ const {data,error}=await sb.from("game_players").select("id,user_id,nickname,role,caught,lat,lng,location_updated_at,share_enabled,spectating").eq("room_id",room);
  if(error){gameStatus("参加者情報を読み込めないよ："+error.message);return}
  players=data||[];
  $("count").textContent=players.length;
- $("roster").innerHTML=players.map(p=>`<div style="padding:5px 0;border-bottom:1px solid #30415a">${esc(p.nickname)} — ${p.caught?"捕獲済み":p.role==="oni"?"鬼":"逃げる側"}${p.share_enabled?" · 位置共有中":" · 位置非公開"}</div>`).join("");
+ $("roster").innerHTML=players.map(p=>`<div style="padding:5px 0;border-bottom:1px solid #30415a">${esc(p.nickname)} — ${p.spectating?"観戦中":p.caught?"捕獲済み":p.role==="oni"?"鬼":"逃げる側"}${p.share_enabled&&!p.spectating?" · 位置共有中":" · 位置非公開"}</div>`).join("")||"まだ参加者はいないよ。";
+ const canReveal=revealOpen(),viewer=myPlayer();
  const visible=[];
  for(const p of players){
-  if(p.share_enabled&&p.lat!=null&&p.lng!=null){
-   const pos=[Number(p.lat),Number(p.lng)];
-   visible.push(pos);
+  let allowed=false;
+  if(!p.spectating&&p.share_enabled&&p.lat!=null&&p.lng!=null){
+   if(p.id===me)allowed=true;
+   else if(p.role==="oni")allowed=true;
+   else if(viewer?.role==="oni"&&p.role==="runner"&&canReveal)allowed=true;
+  }
+  if(allowed){
+   const pos=[Number(p.lat),Number(p.lng)];visible.push(pos);
    const color=p.role==="oni"?"#ff6b78":"#5bb8ff";
    if(markers[p.id])markers[p.id].setLatLng(pos).setStyle({color,fillColor:color});
    else markers[p.id]=L.circleMarker(pos,{radius:p.id===me?10:8,color,fillColor:color,weight:3,fillOpacity:.95}).addTo(map);
    markers[p.id].bindPopup((p.id===me?"自分：":"")+esc(p.nickname)+"："+(p.role==="oni"?"鬼":"逃げる側"));
-  }
+  }else if(markers[p.id]){map.removeLayer(markers[p.id]);delete markers[p.id]}
  }
  for(const id of Object.keys(markers)){
-  if(!players.some(p=>p.id===id&&p.share_enabled&&p.lat!=null&&p.lng!=null)){
-   map.removeLayer(markers[id]);delete markers[id];
-  }
+  if(!players.some(p=>p.id===id)){map.removeLayer(markers[id]);delete markers[id]}
  }
+ if(localPosition&&localMarker)localMarker.setLatLng(localPosition);
  if(visible.length===1)map.setView(visible[0],15);
  else if(visible.length>1)map.fitBounds(L.latLngBounds(visible).pad(0.2),{maxZoom:15});
  setTimeout(()=>map.invalidateSize(),100);
  const newTeam=myTeam();
- $("chatTeam").textContent=newTeam==="oni"?"鬼チーム":"逃げる側チーム";
+ $("chatTeam").textContent=myPlayer()?.spectating?"観戦中":newTeam==="oni"?"鬼チーム":"逃げる側チーム";
  if(oldTeam!==null&&oldTeam!==newTeam)await loadMessages();
  currentTeam=newTeam;
+ updateControls();
+}
+function updateControls(){
+ const spectator=!!myPlayer()?.spectating;
+ $("caught").disabled=spectator||myPlayer()?.role==="oni";
+ $("send").disabled=spectator;
+ $("message").disabled=spectator;
+ $("share").disabled=spectator;
 }
 function renderGame(){
  if(!roomData)return;
@@ -161,12 +208,17 @@ function renderGame(){
  if(roomData.center_lat!=null&&roomData.center_lng!=null){
   const c=[roomData.center_lat,roomData.center_lng];
   if(zoneCircle)zoneCircle.setLatLng(c).setRadius(rad);
-  else zoneCircle=L.circle(c,{radius:rad,color:"#5bb8ff",fillColor:"#5bb8ff",fillOpacity:.07}).addTo(map);
+  else zoneCircle=L.circle(c,{radius:rad,color:"#5bb8ff",fillColor:"#5bb8ff",fillOpacity:.10,weight:3}).addTo(map);
+  if(localPosition)checkOutside(localPosition);
  }
  if(roomData.status==="playing"){
   const end=new Date(roomData.started_at).getTime()+roomData.duration_minutes*60000;
   $("clock").textContent=fmt(Math.ceil((end-Date.now())/1000));
-  if(end<=Date.now())finishGame();else gameStatus("ゲーム中！エリアは設定した間隔で縮小するよ。");
+  if(end<=Date.now())finishGame();
+  else{
+   const reveal=myPlayer()?.role==="oni"?(revealOpen()?"逃げる側の位置公開中（残り10秒以内）":"次の位置公開まで待機中"):"";
+   gameStatus(myPlayer()?.spectating?"観戦中。ゲーム操作はできないよ。":`ゲーム中！エリアは10分ごとに初期半径の10%ずつ縮小。${reveal}`);
+  }
  }else{
   $("clock").textContent=fmt((Number($("duration").value)||30)*60);
   gameStatus(roomData.status==="finished"?"ゲーム終了！":"ゲーム開始を待ってね。");
@@ -175,50 +227,82 @@ function renderGame(){
 async function startGame(){
  if(!room||!me){status("先に部屋を作るか参加してね。");return}
  if(!players.some(p=>p.id===me))await refreshPlayers();
+ if(myPlayer()?.spectating){gameStatus("観戦中はゲームを開始できないよ。");return}
  const {data,error}=await sb.rpc("start_game_room",{
   p_room_id:room,
   p_duration:Math.min(180,Math.max(5,+$("duration").value||30)),
-  p_shrink_every:Math.min(30,Math.max(5,+$("shrinkEvery").value||5)),
-  p_initial_radius:Math.min(3000,Math.max(200,+$("radius").value||1000)),
-  p_min_radius:Math.min(1500,Math.max(100,+$("minRadius").value||300))
+  p_shrink_every:10,
+  p_initial_radius:Math.min(3000,Math.max(100,+$("radius").value||1000)),
+  p_min_radius:Math.min(1500,Math.max(10,+$("minRadius").value||100))
  });
  if(error){gameStatus("開始できなかったよ："+error.message);return}
  await loadRoom();await refreshPlayers();runGameClock();
 }
-function runGameClock(){clearInterval(gameTimer);gameTimer=setInterval(()=>renderGame(),1000)}
+function runGameClock(){clearInterval(gameTimer);gameTimer=setInterval(()=>{renderGame();refreshPlayers()},1000)}
 async function finishGame(){
  if(roomData?.status!=="playing")return;
  clearInterval(gameTimer);await sb.rpc("finish_game_room",{p_room_id:room});await loadRoom();
 }
 async function caught(){
  if(!room||!me){gameStatus("先に部屋に参加してね。");return}
+ if(myPlayer()?.spectating)return;
  const {error}=await sb.from("game_players").update({caught:true,role:"oni"}).eq("id",me).eq("room_id",room);
  if(error){gameStatus("申告できなかったよ："+error.message);return}
  await refreshPlayers();await loadMessages();gameStatus("鬼チームに切り替わったよ！");
 }
+async function checkOutside(pos){
+ if(spectatorBusy||!roomData||roomData.status!=="playing"||!myPlayer()||myPlayer().spectating)return;
+ if(roomData.center_lat==null||roomData.center_lng==null)return;
+ const radius=calcRadius(),accuracy=localPosition?.accuracy||0;
+ const dist=distanceMeters([Number(roomData.center_lat),Number(roomData.center_lng)],pos);
+ if(dist>radius+Math.max(accuracy,10)){
+  spectatorBusy=true;
+  const {error}=await sb.from("game_players").update({spectating:true,share_enabled:false,lat:null,lng:null}).eq("id",me).eq("room_id",room);
+  spectatorBusy=false;
+  if(error){gameStatus("観戦切替に失敗："+error.message);return}
+  clearInterval(shareTimer);shareTimer=null;
+  if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null}
+  await refreshPlayers();
+  gameStatus("エリア外に出たため観戦モードになったよ。円内に戻っても解除されないよ。");
+ }
+}
+async function pushLocation(pos){
+ if(!room||!me||myPlayer()?.spectating)return;
+ const now=Date.now();if(now-lastServerPush<300000)return;
+ lastServerPush=now;
+ const {error}=await sb.from("game_players").update({
+  lat:pos.coords.latitude,lng:pos.coords.longitude,location_updated_at:new Date().toISOString(),share_enabled:true
+ }).eq("id",me).eq("room_id",room);
+ if(error)gameStatus("位置の送信に失敗："+error.message);
+ await refreshPlayers();
+}
 async function shareLocation(){
  if(!room||!me){gameStatus("先に部屋に参加してね。");return}
+ if(myPlayer()?.spectating){gameStatus("観戦中は位置共有できないよ。");return}
  if(!navigator.geolocation){gameStatus("このブラウザはGPSに対応していないよ。");return}
  const {error}=await sb.from("game_players").update({share_enabled:true}).eq("id",me);
  if(error){gameStatus("位置共有を開始できないよ："+error.message);return}
- const update=()=>navigator.geolocation.getCurrentPosition(async pos=>{
-  const {latitude,longitude}=pos.coords;
-  const {error:e}=await sb.from("game_players").update({
-   lat:latitude,lng:longitude,location_updated_at:new Date().toISOString(),share_enabled:true
-  }).eq("id",me);
-  if(e)gameStatus("位置の送信に失敗："+e.message);
-  else{await refreshPlayers();map.setView([latitude,longitude],15);gameStatus("位置共有中。5分ごとに位置を更新しているよ。")}
- },err=>gameStatus("GPSを取得できないよ。HTTPSと位置情報許可を確認してね。"),{enableHighAccuracy:false,timeout:12000,maximumAge:240000});
- update();clearInterval(shareTimer);shareTimer=setInterval(update,300000);
+ if(watchId!==null)navigator.geolocation.clearWatch(watchId);
+ lastServerPush=0;
+ watchId=navigator.geolocation.watchPosition(async pos=>{
+  localPosition=[pos.coords.latitude,pos.coords.longitude];
+  if(!localMarker)localMarker=L.circleMarker(localPosition,{radius:11,color:"#ffffff",fillColor:"#35d0a0",weight:3,fillOpacity:1}).addTo(map).bindPopup("自分の現在地");
+  else localMarker.setLatLng(localPosition);
+  map.setView(localPosition,16);
+  await checkOutside(localPosition);
+  await pushLocation(pos);
+  if(!myPlayer()?.spectating)gameStatus("自分の位置をGPSに合わせて更新中。サーバー送信は5分ごとだよ。");
+ },err=>gameStatus("GPSを取得できないよ。HTTPSと位置情報許可を確認してね。"),{enableHighAccuracy:true,timeout:15000,maximumAge:3000});
 }
 async function stopShare(){
  clearInterval(shareTimer);shareTimer=null;
+ if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null}
  if(room&&me){await sb.from("game_players").update({share_enabled:false,lat:null,lng:null,location_updated_at:null}).eq("id",me);await refreshPlayers()}
  gameStatus("位置共有を停止したよ。");
 }
 async function sendMessage(){
  const msg=$("message").value.trim();
- if(!msg||!room||!me)return;
+ if(!msg||!room||!me||myPlayer()?.spectating)return;
  const team=myTeam();
  const {error}=await sb.from("game_messages").insert({room_id:room,player_id:me,body:msg,team});
  if(error){gameStatus("送信できなかったよ："+error.message);return}
@@ -227,12 +311,14 @@ async function sendMessage(){
 }
 async function loadMessages(){
  if(!room||!sb)return;
+ if(myPlayer()?.spectating){$("chatlog").textContent="観戦中はチャットを利用できないよ。";return}
  const team=myTeam();
  const {data,error}=await sb.from("game_messages").select("id,body,created_at,player_id,team")
   .eq("room_id",room).eq("team",team).order("created_at").limit(60);
  if(error){$("chatlog").textContent="チャットを読み込めないよ："+error.message;return}
  $("chatlog").innerHTML="";
  for(const m of data||[])appendMessage(m);
+ if(!data?.length)$("chatlog").textContent="まだコメントはないよ。";
 }
 function appendMessage(m){
  if(m.team&&m.team!==myTeam())return;
@@ -241,10 +327,25 @@ function appendMessage(m){
  d.textContent=(p?.nickname||"参加者")+"："+m.body;
  $("chatlog").appendChild(d);$("chatlog").scrollTop=$("chatlog").scrollHeight;
 }
+async function leaveRoom(){
+ if(!room||!me)return;
+ if(!confirm("この部屋から抜ける？"))return;
+ clearInterval(gameTimer);clearInterval(roomPollTimer);clearInterval(shareTimer);
+ if(watchId!==null)navigator.geolocation.clearWatch(watchId);
+ if(channel)await sb.removeChannel(channel);
+ const {error}=await sb.from("game_players").delete().eq("id",me).eq("room_id",room);
+ if(error){gameStatus("退出できなかったよ："+error.message+"（SQL設定を確認してね）");return}
+ Object.values(markers).forEach(m=>map.removeLayer(m));markers={};
+ if(localMarker){map.removeLayer(localMarker);localMarker=null}
+ room=null;me=null;players=[];roomData=null;currentTeam=null;localPosition=null;lastServerPush=0;
+ clearSession();$("roster").textContent="まだ参加者はいないよ。";$("chatlog").textContent="";
+ $("count").textContent="0";$("chatTeam").textContent="未参加";$("phase").textContent="待機中";
+ gameStatus("部屋を抜けたよ。");status("部屋に参加していないよ。");
+}
 function subscribe(){
  if(channel)sb.removeChannel(channel);
  channel=sb.channel("room-"+room)
- .on("postgres_changes",{event:"*",schema:"public",table:"game_players",filter:"room_id=eq."+room},async()=>{await refreshPlayers()})
+ .on("postgres_changes",{event:"*",schema:"public",table:"game_players",filter:"room_id=eq."+room},async()=>{await refreshPlayers();await loadMessages()})
  .on("postgres_changes",{event:"*",schema:"public",table:"game_rooms",filter:"id=eq."+room},async()=>{await loadRoom()})
  .on("postgres_changes",{event:"INSERT",schema:"public",table:"game_messages",filter:"room_id=eq."+room},async()=>{await loadMessages()})
  .subscribe();
@@ -256,9 +357,11 @@ $("caught").onclick=caught;
 $("share").onclick=shareLocation;
 $("stopShare").onclick=stopShare;
 $("send").onclick=sendMessage;
+$("leave").onclick=leaveRoom;
 $("message").addEventListener("keydown",e=>{if(e.key==="Enter")sendMessage()});
 initMap();
 if(!configured)status("SupabaseのURLとPublishable keyを設定するとオンライン機能が使えるよ。");
+else resumeRoom();
 </script>
 </body>
 </html>
