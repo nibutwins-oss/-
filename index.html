@@ -18,7 +18,7 @@ h2{font-size:16px;margin:0 0 12px}.muted{color:#aab8ca;font-size:12px;line-heigh
 input,select,button{font:inherit;border-radius:11px;padding:12px;border:1px solid var(--line);background:#101b2b;color:#fff;width:100%}
 button{background:#23649a;border:0;font-weight:700;cursor:pointer}button.secondary{background:#33445d}button.danger{background:#9e3546}button:disabled{opacity:.5}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.stat{background:#111d2d;border-radius:12px;padding:10px;text-align:center}.stat b{display:block;font-size:20px}.stat span{font-size:11px;color:#aab8ca}
-#map{height:310px;border-radius:12px;overflow:hidden;background:#26364a}.status{padding:9px 11px;border-radius:10px;background:#102b29;color:#8de4bd;font-size:13px;margin-top:9px}
+#map{height:58vh;min-height:420px;max-height:680px;border-radius:14px;overflow:hidden;background:#26364a;border:1px solid #40536d}.status{padding:9px 11px;border-radius:10px;background:#102b29;color:#8de4bd;font-size:13px;margin-top:9px}
 #chatlog{height:145px;overflow:auto;background:#111d2d;border-radius:10px;padding:9px;font-size:13px}.chatline{padding:5px 0;border-bottom:1px solid #26364a;overflow-wrap:anywhere}
 .hidden{display:none!important}.tag{display:inline-block;padding:4px 8px;border-radius:99px;background:#263b55;font-size:11px}
 footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
@@ -47,9 +47,11 @@ footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 <h2>③ GPSマップ・状況 <span id="phase" class="tag">待機中</span></h2>
 <div class="stats"><div class="stat"><b id="clock">--:--</b><span>残り時間</span></div><div class="stat"><b id="zone">—</b><span>エリア半径</span></div><div class="stat"><b id="count">0</b><span>参加人数</span></div></div>
 <div id="map" style="margin-top:10px"></div>
+<div class="row" style="margin-top:8px;gap:12px;font-size:12px"><span>🟢 自分</span><span>🔴 鬼</span><span>🔵 逃げる側</span><span>🟠 GPS精度の目安</span></div>
+<p class="muted">位置共有を開始すると自分を中心に大きく表示するよ。地図は指で動かしたり、＋／−で拡大・縮小できるよ。</p>
 <div class="row" style="margin-top:10px"><button id="share" class="secondary">位置共有を開始</button><button id="stopShare" class="secondary">位置共有を停止</button><button id="caught" class="danger">捕まった！鬼になる</button><button id="leave" class="secondary">部屋を抜ける</button></div>
 <div id="gameStatus" class="status">ゲーム開始前だよ。</div>
-<p class="muted">自分のマーカーはGPSに合わせて動くよ。サーバーへの位置送信は5分ごと。鬼が逃げる側の位置を見られるのは5分ごとの最初の10秒だけ。ブラウザの位置情報許可とHTTPSが必要。</p>
+<p class="muted">自分のマーカーはGPSに合わせて動くよ。サーバーへの位置送信は約3秒ごと。鬼が逃げる側の位置を見られるのは5分ごとの最初の10秒だけ。ブラウザの位置情報許可とHTTPSが必要。</p>
 </section>
 <section class="card"><h2>④ 参加者</h2><div id="roster" class="muted">まだ参加者はいないよ。</div></section>
 <section class="card">
@@ -68,7 +70,7 @@ footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
 const SUPABASE_URL="https://kcbddxxzaajpwrltnbyc.supabase.co";
 const SUPABASE_ANON_KEY="sb_publishable_oj_7Uta-QE6_b3F5E2faRg_aQPSVUcq";
 const $=id=>document.getElementById(id);
-let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,shareTimer=null,gameTimer=null,roomPollTimer=null,roomData=null,players=[];
+let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,accuracyCircle=null,shareTimer=null,gameTimer=null,roomPollTimer=null,roomData=null,players=[];
 let currentTeam=null,watchId=null,localMarker=null,localPosition=null,lastServerPush=0,spectatorBusy=false;
 const configured=!SUPABASE_URL.startsWith("YOUR_")&&!SUPABASE_ANON_KEY.startsWith("YOUR_");
 const SESSION_KEY="gps_onigokko_session_v2";
@@ -76,7 +78,8 @@ function status(s){$("roomStatus").textContent=s}
 function gameStatus(s){$("gameStatus").textContent=s}
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function initMap(){
- map=L.map("map").setView([35.6812,139.7671],13);
+ map=L.map("map",{zoomControl:true}).setView([35.6812,139.7671],16);
+ L.control.scale({metric:true,imperial:false}).addTo(map);
  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap"}).addTo(map);
 }
 function fmt(sec){sec=Math.max(0,sec|0);return String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")}
@@ -288,7 +291,9 @@ async function shareLocation(){
   localPosition=[pos.coords.latitude,pos.coords.longitude];
   if(!localMarker)localMarker=L.circleMarker(localPosition,{radius:11,color:"#ffffff",fillColor:"#35d0a0",weight:3,fillOpacity:1}).addTo(map).bindPopup("自分の現在地");
   else localMarker.setLatLng(localPosition);
-  map.setView(localPosition,16);
+  map.setView(localPosition,18,{animate:false});
+  if(accuracyCircle)accuracyCircle.setLatLng(localPosition).setRadius(Math.max(5,pos.coords.accuracy||10));
+  else accuracyCircle=L.circle(localPosition,{radius:Math.max(5,pos.coords.accuracy||10),color:"#35d0a0",fillColor:"#35d0a0",fillOpacity:.08,weight:1,dashArray:"4 6"}).addTo(map);
   await checkOutside(localPosition);
   await pushLocation(pos);
   if(!myPlayer()?.spectating)gameStatus("自分の位置をGPSに合わせて更新中。サーバー送信は約3秒ごとだよ。");
