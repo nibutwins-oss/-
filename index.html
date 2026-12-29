@@ -175,8 +175,12 @@ async function refreshPlayers(){
   let allowed=false;
   if(!p.spectating&&p.share_enabled&&p.lat!=null&&p.lng!=null){
    if(p.id===me)allowed=true;
-   else if(p.role==="oni")allowed=true;
-   else if(viewer?.role==="oni"&&p.role==="runner"&&canReveal)allowed=true;
+// 同じチームの味方は常に表示
+else if(viewer && p.role===viewer.role)allowed=true;
+// 鬼の位置は常に表示
+else if(p.role==="oni")allowed=true;
+// 鬼には逃げる側の位置を公開時間だけ表示
+else if(viewer?.role==="oni"&&p.role==="runner"&&canReveal)allowed=true;
   }
   if(allowed){
    const pos=[Number(p.lat),Number(p.lng)];
