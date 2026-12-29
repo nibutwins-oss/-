@@ -268,7 +268,7 @@ async function checkOutside(pos){
 }
 async function pushLocation(pos){
  if(!room||!me||myPlayer()?.spectating)return;
- const now=Date.now();if(now-lastServerPush<300000)return;
+ const now=Date.now();if(now-lastServerPush<3000)return;
  lastServerPush=now;
  const {error}=await sb.from("game_players").update({
   lat:pos.coords.latitude,lng:pos.coords.longitude,location_updated_at:new Date().toISOString(),share_enabled:true
@@ -291,7 +291,7 @@ async function shareLocation(){
   map.setView(localPosition,16);
   await checkOutside(localPosition);
   await pushLocation(pos);
-  if(!myPlayer()?.spectating)gameStatus("自分の位置をGPSに合わせて更新中。サーバー送信は5分ごとだよ。");
+  if(!myPlayer()?.spectating)gameStatus("自分の位置をGPSに合わせて更新中。サーバー送信は約3秒ごとだよ。");
  },err=>gameStatus("GPSを取得できないよ。HTTPSと位置情報許可を確認してね。"),{enableHighAccuracy:true,timeout:15000,maximumAge:3000});
 }
 async function stopShare(){
