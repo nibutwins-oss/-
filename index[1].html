@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ja"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827"><title>増え鬼 GPS オンライン</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{color-scheme:dark;--bg:#101827;--panel:#1b283b;--line:#30415a;--blue:#5bb8ff;--red:#ff6b78;--green:#63d6a1}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f4f7fb;font:15px system-ui,-apple-system,sans-serif}
+header{padding:17px 16px 12px;background:#121e30;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+h1{font-size:21px;margin:0}header p{margin:5px 0 0;color:#aab8ca;font-size:12px}
+main{max-width:820px;margin:auto;padding:14px;display:grid;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px}
+h2{font-size:16px;margin:0 0 12px}.muted{color:#aab8ca;font-size:12px;line-height:1.6}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:110px}
+input,select,button{font:inherit;border-radius:11px;padding:12px;border:1px solid var(--line);background:#101b2b;color:#fff;width:100%}
+button{background:#23649a;border:0;font-weight:700;cursor:pointer}button.secondary{background:#33445d}button.danger{background:#9e3546}button:disabled{opacity:.5}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.stat{background:#111d2d;border-radius:12px;padding:10px;text-align:center}.stat b{display:block;font-size:20px}.stat span{font-size:11px;color:#aab8ca}
+#map{height:310px;border-radius:12px;overflow:hidden;background:#26364a}.status{padding:9px 11px;border-radius:10px;background:#102b29;color:#8de4bd;font-size:13px;margin-top:9px}
+#chatlog{height:145px;overflow:auto;background:#111d2d;border-radius:10px;padding:9px;font-size:13px}.chatline{padding:5px 0;border-bottom:1px solid #26364a;overflow-wrap:anywhere}
+.hidden{display:none!important}.tag{display:inline-block;padding:4px 8px;border-radius:99px;background:#263b55;font-size:11px}
+footer{text-align:center;padding:10px 20px 28px;color:#8798ad;font-size:11px}
+.leaflet-container{background:#26364a}
+@media(min-width:700px){main{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+</style></head><body>
+<header><h1>🏃 増え鬼 GPS オンライン</h1><p>スマホ・PC対応 / 4G向け軽量設計</p></header>
+<main>
+<section class="card">
+<h2>① 参加・部屋作成</h2>
+<label class="muted">ニックネーム</label><input id="name" maxlength="16" placeholder="例：ランナー01">
+<div class="row" style="margin-top:8px"><button id="create">新しい部屋を作る</button><button class="secondary" id="join">部屋に参加</button></div>
+<div class="row" style="margin-top:8px"><input id="code" maxlength="6" placeholder="6桁の部屋コード"><select id="initialRole"><option value="runner">逃げる側</option><option value="oni">最初の鬼</option></select></div>
+<div id="roomStatus" class="status">Supabase設定後、部屋を作成・参加できるよ。</div>
+<p class="muted">部屋コードは知っている友達だけに共有してね。位置情報の共有は各自が明示的に開始したときだけ有効になるよ。</p>
+</section>
+<section class="card">
+<h2>② ゲーム設定（部屋の作成者）</h2>
+<div class="row"><div><label class="muted">制限時間（分）</label><input id="duration" type="number" min="5" max="180" value="30"></div><div><label class="muted">縮小間隔（分）</label><input id="shrinkEvery" type="number" min="5" max="30" value="5"></div></div>
+<div class="row" style="margin-top:8px"><div><label class="muted">初期半径（m）</label><input id="radius" type="number" min="200" max="3000" step="100" value="1000"></div><div><label class="muted">最小半径（m）</label><input id="minRadius" type="number" min="100" max="1500" step="100" value="300"></div></div>
+<button id="start" style="margin-top:10px">ゲーム開始</button>
+</section>
+<section class="card wide">
+<h2>③ GPSマップ・状況 <span id="phase" class="tag">待機中</span></h2>
+<div class="stats"><div class="stat"><b id="clock">--:--</b><span>残り時間</span></div><div class="stat"><b id="zone">—</b><span>エリア半径</span></div><div class="stat"><b id="count">0</b><span>参加人数</span></div></div>
+<div id="map" style="margin-top:10px"></div>
+<div class="row" style="margin-top:10px"><button id="share" class="secondary">位置共有を開始</button><button id="stopShare" class="secondary">位置共有を停止</button><button id="caught" class="danger">捕まった！鬼になる</button></div>
+<div id="gameStatus" class="status">ゲーム開始前だよ。</div>
+<p class="muted">位置は参加者の同意後、ゲーム中に5分ごとに共有。地図上の位置は参加メンバーだけに表示されるよ。ブラウザの位置情報許可とHTTPSが必要。</p>
+</section>
+<section class="card">
+<h2>④ 参加者</h2><div id="roster" class="muted">まだ参加者はいないよ。</div>
+</section>
+<section class="card">
+<h2>⑤ チーム連絡</h2><div id="chatlog" aria-live="polite"></div>
+<div class="row" style="margin-top:8px"><input id="message" maxlength="300" placeholder="メッセージ（チーム内の人だけに見えるよ）"><button id="send" style="max-width:90px">送信</button></div>
+</section>
+<section class="card wide"><h2>安全に遊ぶために</h2><p class="muted">必ず保護者の許可を得て、安全な私有地・施設の許可区域などで遊んでね。公道で走らない、道路横断中に画面を見ない、駅・店舗・人混みで追いかけない、立入禁止区域に入らない。位置共有は自分で開始・停止でき、ゲーム終了時に停止してね。知らない人に部屋コードを公開しないでね。</p></section>
+</main><footer>オンライン版プロトタイプ — 位置情報はゲーム参加者内でのみ共有</footer>
+<script src="https://unpkg.com/@supabase/supabase-js@2"></script><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+/* SupabaseのURLとanon keyを入力してね。anon keyは公開用キー。service_role keyは絶対に入れないこと。 */
+const SUPABASE_URL="YOUR_SUPABASE_PROJECT_URL";
+const SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_KEY";
+const $=id=>document.getElementById(id);
+let sb=null,user=null,room=null,me=null,channel=null,map=null,markers={},zoneCircle=null,shareTimer=null,gameTimer=null,roomData=null,players=[];
+const configured=!SUPABASE_URL.startsWith("YOUR_")&&!SUPABASE_ANON_KEY.startsWith("YOUR_");
+function status(s){$("roomStatus").textContent=s}
+function gameStatus(s){$("gameStatus").textContent=s}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function initMap(){map=L.map("map").setView([35.6812,139.7671],13);L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap"}).addTo(map)}
+function fmt(sec){sec=Math.max(0,sec|0);return String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0")}
+function calcRadius(r){if(!roomData||roomData.status!=="playing")return roomData?.initial_radius||1000;let elapsed=Math.max(0,(Date.now()-new Date(roomData.started_at).getTime())/1000);let steps=Math.floor(elapsed/(roomData.shrink_every*60));let total=Math.max(1,Math.ceil(roomData.duration_minutes/roomData.shrink_every));return Math.max(roomData.min_radius,roomData.initial_radius-(roomData.initial_radius-roomData.min_radius)*Math.min(steps,total)/total)}
+async function setup(){
+ if(!configured){status("まずREADMEの手順でSupabaseのURLとanon keyを設定してね。");return false}
+ sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+ const {data,error}=await sb.auth.signInAnonymously();if(error){status("ログインエラー："+error.message);return false}user=data.user;return true
+}
+async function createRoom(){
+ if(!await setup())return;
+ const name=$("name").value.trim()||"プレイヤー";
+ const {data,error}=await sb.rpc("create_game_room",{p_name:name,p_role:$("initialRole").value});
+ if(error){status("部屋作成エラー："+error.message);return}
+ room=data.room_id;me=data.player_id;$("code").value=data.room_code;await enterRoom(name);
+}
+async function joinRoom(){
+ if(!await setup())return;
+ const code=$("code").value.trim().toUpperCase();if(!code){status("部屋コードを入力してね。");return}
+ const {data,error}=await sb.rpc("join_game_room",{p_code:code,p_name:$("name").value.trim()||"プレイヤー",p_role:$("initialRole").value});
+ if(error){status("参加できなかったよ："+error.message);return}
+ room=data.room_id;me=data.player_id;await enterRoom($("name").value.trim()||"プレイヤー");
+}
+async function enterRoom(name){
+ status("参加中："+name+" / 部屋 "+$("code").value.toUpperCase());
+ $("gameStatus").textContent="オンライン接続中。位置共有はまだ停止中だよ。";
+ await loadRoom();await refreshPlayers();await loadMessages();subscribe();
+}
+async function loadRoom(){const {data,error}=await sb.from("game_rooms").select("*").eq("id",room).single();if(!error){roomData=data;renderGame()}}
+async function refreshPlayers(){
+ const {data,error}=await sb.from("game_players").select("id,user_id,nickname,role,caught,lat,lng,location_updated_at,share_enabled").eq("room_id",room);
+ if(error)return;players=data||[];$("count").textContent=players.length;
+ $("roster").innerHTML=players.map(p=>`<div style="padding:5px 0;border-bottom:1px solid #30415a">${esc(p.nickname)} — ${p.caught?"捕獲済み":p.role==="oni"?"鬼":"逃げる側"}${p.share_enabled?" · 位置共有中":" · 位置非公開"}</div>`).join("");
+ for(const p of players){if(p.share_enabled&&p.lat!=null&&p.lng!=null){const pos=[p.lat,p.lng];if(markers[p.id])markers[p.id].setLatLng(pos);else markers[p.id]=L.circleMarker(pos,{radius:8,color:p.role==="oni"?"#ff6b78":"#5bb8ff",fillOpacity:.9}).addTo(map).bindPopup(esc(p.nickname)+"："+(p.role==="oni"?"鬼":"逃げる側"));}}
+ for(const id of Object.keys(markers)){if(!players.some(p=>p.id===id&&p.share_enabled&&p.lat!=null)){map.removeLayer(markers[id]);delete markers[id]}}
+}
+function renderGame(){
+ if(!roomData)return;$("phase").textContent=roomData.status==="playing"?"ゲーム中":roomData.status==="finished"?"終了":"待機中";
+ const rad=calcRadius(roomData);$("zone").textContent=Math.round(rad)+"m";
+ if(roomData.center_lat!=null&&roomData.center_lng!=null){const c=[roomData.center_lat,roomData.center_lng];if(zoneCircle)zoneCircle.setLatLng(c).setRadius(rad);else zoneCircle=L.circle(c,{radius:rad,color:"#5bb8ff",fillColor:"#5bb8ff",fillOpacity:.07}).addTo(map);if(map.getZoom()===13)map.setView(c,14)}
+ if(roomData.status==="playing"){const end=new Date(roomData.started_at).getTime()+roomData.duration_minutes*60000;$("clock").textContent=fmt(Math.ceil((end-Date.now())/1000));if(end<=Date.now())finishGame();else gameStatus("ゲーム中！エリアは5分ごとに縮小するよ。")}
+ else {$("clock").textContent=fmt((Number($("duration").value)||30)*60);gameStatus(roomData.status==="finished"?"ゲーム終了！":"ゲーム開始を待ってね。")}
+}
+async function startGame(){
+ if(!room||!me){status("先に部屋を作るか参加してね。");return}
+ if(!players.some(p=>p.id===me)){await refreshPlayers()}
+ const {data,error}=await sb.rpc("start_game_room",{p_room_id:room,p_duration:Math.min(180,Math.max(5,+$("duration").value||30)),p_shrink_every:Math.min(30,Math.max(5,+$("shrinkEvery").value||5)),p_initial_radius:Math.min(3000,Math.max(200,+$("radius").value||1000)),p_min_radius:Math.min(1500,Math.max(100,+$("minRadius").value||300))});
+ if(error){gameStatus("開始できなかったよ："+error.message);return}await loadRoom();await refreshPlayers();runGameClock();
+}
+async function runGameClock(){clearInterval(gameTimer);gameTimer=setInterval(()=>{renderGame();},1000)}
+async function finishGame(){if(roomData?.status!=="playing")return;clearInterval(gameTimer);await sb.rpc("finish_game_room",{p_room_id:room});await loadRoom()}
+async function caught(){if(!room||!me){gameStatus("先に部屋に参加してね。");return}const {error}=await sb.from("game_players").update({caught:true,role:"oni"}).eq("id",me).eq("room_id",room);if(error){gameStatus("申告できなかったよ："+error.message);return}gameStatus("捕獲を申告したよ。あなたは鬼になった！");await refreshPlayers()}
+async function shareLocation(){
+ if(!room||!me){gameStatus("先に部屋に参加してね。");return}
+ if(!navigator.geolocation){gameStatus("このブラウザはGPSに対応していないよ。");return}
+ const {error}=await sb.from("game_players").update({share_enabled:true}).eq("id",me);if(error){gameStatus(error.message);return}
+ const update=()=>navigator.geolocation.getCurrentPosition(async pos=>{
+  const {latitude,longitude}=pos.coords;
+  const {error:e}=await sb.from("game_players").update({lat:latitude,lng:longitude,location_updated_at:new Date().toISOString(),share_enabled:true}).eq("id",me);
+  if(e)gameStatus("位置の送信に失敗："+e.message);else{map.setView([latitude,longitude],15);gameStatus("位置共有中。5分ごとに位置を更新しているよ。")}
+ },err=>gameStatus("GPSを取得できないよ。HTTPSと位置情報許可を確認してね。"),{enableHighAccuracy:false,timeout:12000,maximumAge:240000});
+ update();clearInterval(shareTimer);shareTimer=setInterval(update,300000);
+}
+async function stopShare(){clearInterval(shareTimer);shareTimer=null;if(room&&me){await sb.from("game_players").update({share_enabled:false,lat:null,lng:null,location_updated_at:null}).eq("id",me);await refreshPlayers()}gameStatus("位置共有を停止したよ。")}
+async function sendMessage(){const msg=$("message").value.trim();if(!msg||!room||!me)return;const {error}=await sb.from("game_messages").insert({room_id:room,player_id:me,body:msg});if(error){gameStatus("送信できなかったよ："+error.message);return}$("message").value=""}
+async function loadMessages(){const {data}=await sb.from("game_messages").select("id,body,created_at,player_id").eq("room_id",room).order("created_at").limit(60);$("chatlog").innerHTML="";for(const m of data||[])appendMessage(m)}
+function appendMessage(m){const p=players.find(x=>x.id===m.player_id);const d=document.createElement("div");d.className="chatline";d.textContent=(p?.nickname||"参加者")+"："+m.body;$("chatlog").appendChild(d);$("chatlog").scrollTop=$("chatlog").scrollHeight}
+function subscribe(){
+ if(channel)sb.removeChannel(channel);
+ channel=sb.channel("room-"+room)
+ .on("postgres_changes",{event:"*",schema:"public",table:"game_players",filter:"room_id=eq."+room},()=>refreshPlayers())
+ .on("postgres_changes",{event:"*",schema:"public",table:"game_rooms",filter:"id=eq."+room},()=>loadRoom())
+ .on("postgres_changes",{event:"INSERT",schema:"public",table:"game_messages",filter:"room_id=eq."+room},async payload=>{const m=payload.new;const {data}=await sb.from("game_players").select("nickname").eq("id",m.player_id).maybeSingle();const d=document.createElement("div");d.className="chatline";d.textContent=(data?.nickname||"参加者")+"："+m.body;$("chatlog").appendChild(d);$("chatlog").scrollTop=$("chatlog").scrollHeight})
+ .subscribe();
+}
+$("create").onclick=createRoom;$("join").onclick=joinRoom;$("start").onclick=startGame;$("caught").onclick=caught;$("share").onclick=shareLocation;$("stopShare").onclick=stopShare;$("send").onclick=sendMessage;$("message").addEventListener("keydown",e=>{if(e.key==="Enter")sendMessage()});
+initMap();
+if(!configured)status("セットアップ待ち：READMEのSupabase設定を行うとオンライン機能が使えるよ。");
+</script></body></html>
